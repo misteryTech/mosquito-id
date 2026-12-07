@@ -1,54 +1,66 @@
-# MosquitoID: mosquito identification system (PHP)
+# MosquitoID
 
-Identify mosquitoes from a **camera capture** or an **uploaded photo**. The system:
+MosquitoID identifies mosquitoes from photos and controls a fan and a repellent diffuser through an ESP32 board. When it detects a dengue mosquito (genus *Aedes*, mainly *Aedes aegypti* and *Aedes albopictus*), the website raises an alarm on every open page and the ESP32 can run the diffuser and stop the fan.
 
-1. **Validates** the file (real type check, size limit, re-encodes the image and strips EXIF/GPS).
-2. **Checks whether it is a mosquito**, and rejects look-alikes such as crane flies, midges and gnats.
-3. **Identifies** the species, or the genus when the species can't be determined from a photo, using Claude's vision model
-   (`claude-opus-5-5`), with a confidence score, the features it saw, and other possible species.
-4. Shows **species information**: diseases, risk level, habitat, biting behavior and prevention. It uses the built-in
-   catalog of 24 important species (Aedes, Anopheles, Culex, Mansonia, Armigeres, Toxorhynchites and others)
-   and falls back to information from the AI for species not in the catalog.
-5. Saves every check to a **history** (SQLite).
+Full documentation: [docs/SYSTEM_DOCUMENTATION.md](docs/SYSTEM_DOCUMENTATION.md) (also as a [Word file](docs/MosquitoID_System_Documentation.docx)).
 
-## Requirements
-- XAMPP / PHP 8.1+ with `curl`, `gd`, `fileinfo`, `pdo_sqlite` (all enabled in default XAMPP)
-- An Anthropic API key: https://console.anthropic.com
+## Features
+
+- Identify a mosquito from an uploaded photo or the camera, using the Kindwise insect.id service
+- Auto detect: the camera watches for movement and saves a frame only when a mosquito is identified
+- Gallery of every captured mosquito photo, with dengue and auto-capture tags
+- Dengue alarm with a siren, flashing tab title and photo of the detected mosquito
+- Species guide with 24 mosquito species and their diseases, habitat and prevention
+- History of every check
+- Auto and Manual control of the fan and diffuser from the website or from the ESP32's own page
+
+## How it is built
+
+| Part | Runs on | Job |
+|---|---|---|
+| Website | PC with XAMPP (Apache, PHP 8.1+, SQLite) | Identification, storage, dengue alarm, relay decisions |
+| Controller | ESP32 with a 2-channel relay module | Checks the website every second and switches the relays; serves a control page at its own IP |
+
+| Relay | ESP32 pin | Device |
+|---|---|---|
+| Relay 1 | GPIO 27 | Diffuser button (2 clicks on in mode 2, 1 click off) |
+| Relay 2 | GPIO 26 | Fan |
 
 ## Setup
-```bash
-php composer.phar install          # only if the vendor/ folder is missing
-copy config.local.example.php config.local.php   # then paste your API key in it
-```
 
-### Run with XAMPP
-Copy or link this folder into `C:\xampp\htdocs\MOSQUITO`, start Apache, and open
-http://localhost/MOSQUITO/
+### Website
 
-### Or run with PHP's built-in server
-```bash
-C:\xampp\php\php.exe -S localhost:8000
-```
-Then open http://localhost:8000
+1. Put the project in `C:\xampp\htdocs\MOSQUITO`.
+2. Install dependencies: `php composer.phar install` (download `composer.phar` from getcomposer.org if needed).
+3. Copy `config.local.example.php` to `config.local.php` and set `kindwise_api_key`.
+4. Start Apache in XAMPP and open http://localhost/MOSQUITO/
 
-> **Camera:** browsers only allow camera access on `localhost` or over **HTTPS**. To use a phone on your LAN,
-> serve the site over HTTPS (for example with XAMPP's SSL vhost, or an ngrok/Cloudflare tunnel).
+The database is created on the first request.
 
-## Structure
+The camera only works on `localhost` or over HTTPS. From a phone on the same WiFi, use `https://<PC IP>/MOSQUITO/` and accept the certificate warning.
+
+### ESP32
+
+1. Open `mosquito/mosquito_esp32` in VS Code with PlatformIO.
+2. Set the WiFi name, password, static IP and `API_BASE` (website address) at the top of `src/main.cpp`.
+3. Upload. On this board, hold BOOT while the terminal shows `Connecting......`.
+4. Turn the diffuser off by hand before the ESP32 starts.
+
+The control page is then at `http://<ESP32 IP>/` (192.168.42.40 by default).
+
+## Project layout
+
 | Path | Purpose |
 |---|---|
-| `index.php` | Identify page (upload and camera tabs, result card) |
-| `species.php` | Searchable species guide |
-| `history.php` | Past identifications |
-| `api/identify.php` | POST endpoint: validate image → AI identification → catalog match → save |
-| `lib/identifier.php` | Image normalization and the Claude API call (structured JSON output) |
-| `lib/db.php`, `lib/species_seed.php` | SQLite schema, species catalog, history |
-| `config.php` | Settings (model, effort, size limits) |
+| `index.php`, `species.php`, `history.php`, `controls.php` | Website pages |
+| `api/` | Endpoints for identification, gallery, and device control |
+| `lib/` | Database, identification, image handling, relay logic |
+| `assets/` | JavaScript and CSS |
+| `mosquito/mosquito_esp32/` | ESP32 firmware (PlatformIO) |
+| `docs/` | System documentation |
 
-To add a species, add an entry to `lib/species_seed.php`, delete `data/mosquito.sqlite`, and reload. The catalog is
-rebuilt on the next request. Deleting the database also clears the history.
+## Limitations
 
-## Accuracy note
-Identifying mosquitoes from a photo has limits. Sibling species (for example the *Anopheles gambiae* complex, or *Culex pipiens*
-vs *quinquefasciatus*) need a microscope or a DNA test to tell apart, and the system reports these at species-group or genus level.
-Use sharp, close-up photos in good light.
+- A photo cannot always separate closely related species; low-confidence results are genus-level only.
+- The ESP32 cannot sense the diffuser. If it gets out of step, use the Sync button on the ESP32 page.
+- The website has no login. Anyone on the same network can open the Controls page.
