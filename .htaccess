@@ -1,0 +1,5 @@
+# Block direct web access to internals
+<FilesMatch "^(config(\.local)?\.php|config\.local\.example\.php|composer\.(json|lock|phar))$">
+    Require all denied
+</FilesMatch>
+RedirectMatch 403 /(vendor|lib|partials|data)/

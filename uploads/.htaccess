@@ -1,0 +1,5 @@
+# Only serve images from this folder; never execute scripts.
+php_flag engine off
+<FilesMatch "\.(?!jpg$)[^.]+$">
+    Require all denied
+</FilesMatch>

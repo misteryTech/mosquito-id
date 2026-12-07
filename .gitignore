@@ -1,0 +1,17 @@
+# Dependencies (install with: php composer.phar install)
+/vendor/
+composer.phar
+
+# Secrets and local data
+/config.local.php
+/data/*.sqlite
+/uploads/*.jpg
+
+# Build output and archives
+/mosquito.zip
+/mosquito/mosquito_esp32/.pio/
+/mosquito/mosquito_esp32/.vscode/
+
+# Test images
+/images.jpg
+/images.webp
