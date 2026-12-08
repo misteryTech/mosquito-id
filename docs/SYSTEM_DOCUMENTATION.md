@@ -54,7 +54,7 @@ Relay module VCC goes to 5 V (VIN on the ESP32) and GND to GND. If a relay works
 
 | Device | Address |
 |---|---|
-| WiFi network | `misterytech_micro` (2.4 GHz) |
+| WiFi network | `misterytech_micro` (2.4 GHz), backup `densor` |
 | Gateway / hotspot | 192.168.42.1 |
 | PC running XAMPP | 192.168.42.51 |
 | ESP32 (static) | 192.168.42.40 |
@@ -167,6 +167,27 @@ When the website is offline:
 - If nobody uses the buttons, the ESP32 goes to standby after 15 seconds: fan on, diffuser off.
 - When the website comes back, its settings take over again.
 
+### WiFi networks and fallback hotspot
+
+The ESP32 tries these networks in order. Both must use 192.168.42.x addresses, with the PC at 192.168.42.51.
+
+| Order | Network (SSID) | Password |
+|---|---|---|
+| 1 (main) | `misterytech_micro` | `123456789` |
+| 2 (backup) | `densor` | `123456789` |
+
+Each network gets 15 seconds. If neither can be joined, the ESP32 opens its own WiFi network:
+
+| Setting | Value |
+|---|---|
+| Network name (SSID) | `densor-esp32` |
+| Password | `123456789` |
+| Control page | http://192.168.4.1 |
+
+Connect a phone to `densor-esp32` and open http://192.168.4.1. The page works in offline mode: the Fan and Diffuser buttons switch the relays directly, and the Network line shows "Hotspot densor-esp32 (no WiFi found)".
+
+While the hotspot is on, the ESP32 tries the next network every 30 seconds. When it joins one, it goes back to following the website and closes the hotspot one minute later. If the connection drops later, it tries the same network again, then the other one, and opens the hotspot if both fail. The networks, hotspot name, password and timings are set at the top of `src/main.cpp` (`WIFI_NETWORKS`, `AP_SSID`, `AP_PASSWORD`, `WIFI_CONNECT_TIMEOUT_MS`, `WIFI_RETRY_INTERVAL_MS`, `HOTSPOT_KEEP_AFTER_WIFI_MS`).
+
 ### Diffuser clicking
 
 Each click holds the button for 200 ms and then waits 300 ms. During a click sequence the diffuser button shows "…", other changes are refused, and the ESP32 stops contacting the website. This prevents a slow network request from holding the button down long enough to count as a long press.
@@ -273,7 +294,7 @@ POST changes:
 
 | Setting | Default |
 |---|---|
-| `WIFI_SSID` / `WIFI_PASSWORD` | misterytech_micro / (set in the file) |
+| `WIFI_NETWORKS` | misterytech_micro, then densor (passwords set in the file) |
 | `LOCAL_IP` | 192.168.42.40 |
 | `API_BASE` | http://192.168.42.51/MOSQUITO/api/ |
 | `ALARM_RELAY_PIN` | 27 (diffuser) |

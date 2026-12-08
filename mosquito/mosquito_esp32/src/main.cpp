@@ -14,8 +14,21 @@
 #include <ArduinoJson.h>
 
 // ---------------- Settings ----------------
-const char* WIFI_SSID     = "misterytech_micro";
-const char* WIFI_PASSWORD = "123456789";
+// WiFi networks to join, tried in this order. Both must use 192.168.42.x addresses
+// (the static IP and the website address below are on that range).
+struct WifiNetwork { const char* ssid; const char* password; };
+const WifiNetwork WIFI_NETWORKS[] = {
+  { "misterytech_micro", "123456789" },   // main
+  { "densor",            "123456789" },   // backup
+};
+const int WIFI_NETWORK_COUNT = sizeof(WIFI_NETWORKS) / sizeof(WIFI_NETWORKS[0]);
+
+// Hotspot the ESP32 opens when none of the networks above is found (controller at http://192.168.4.1/).
+const char* AP_SSID     = "densor-esp32";
+const char* AP_PASSWORD = "123456789";            // at least 8 characters
+const unsigned long WIFI_CONNECT_TIMEOUT_MS    = 15000;  // time to try each network
+const unsigned long WIFI_RETRY_INTERVAL_MS     = 30000;  // while on hotspot: try the next network this often
+const unsigned long HOTSPOT_KEEP_AFTER_WIFI_MS = 60000;  // keep hotspot 1 min after WiFi returns
 
 // Fixed (static) IP for this ESP32, so its address never changes.
 IPAddress LOCAL_IP(192, 168, 42, 40);
@@ -124,29 +137,100 @@ void applyRelays(bool fan, bool alarm) {
 }
 
 // ---------------- WiFi ----------------
-void connectWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
+// ---- WiFi: main network, backup network, then own hotspot ----
+// The ESP32 tries each network in WIFI_NETWORKS. If none can be joined, it opens its own
+// hotspot (AP_SSID) so the controller page still works: connect a phone and open http://192.168.4.1/
+bool apActive = false;
+int currentNet = 0;               // index in WIFI_NETWORKS being tried / used
+unsigned long wifiLostAt = 0;     // when the WiFi connection was last seen missing
+unsigned long lastAttemptAt = 0;  // when the current network was last tried
+unsigned long wifiConnectedAt = 0;
 
-  Serial.printf("Connecting to WiFi \"%s\"", WIFI_SSID);
+void startHotspot() {
+  if (apActive) return;
+  WiFi.mode(WIFI_AP_STA);         // keep trying the networks while the hotspot runs
+  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  apActive = true;
+  Serial.printf("No WiFi found. Hotspot \"%s\" started, controller: http://%s\n",
+                AP_SSID, WiFi.softAPIP().toString().c_str());
+}
+
+void stopHotspot() {
+  if (!apActive) return;
+  WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
+  apActive = false;
+  Serial.println("Back on WiFi, hotspot stopped");
+}
+
+void tryNetwork(int index) {
+  currentNet = index % WIFI_NETWORK_COUNT;
+  const WifiNetwork& net = WIFI_NETWORKS[currentNet];
+  Serial.printf("Trying WiFi \"%s\"\n", net.ssid);
+  WiFi.disconnect(false, false);
   if (!WiFi.config(LOCAL_IP, GATEWAY, SUBNET, DNS1, DNS2)) {
     Serial.println("Static IP setup failed, using DHCP");
   }
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(net.ssid, net.password);
+  lastAttemptAt = millis();
+}
 
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
-    delay(500);
-    Serial.print(".");
+void announceConnected() {
+  Serial.printf("WiFi \"%s\" connected. ESP32 controller: http://%s\n",
+                WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+}
+
+// Startup: try each network for up to WIFI_CONNECT_TIMEOUT_MS, then fall back to the hotspot.
+void connectWiFiAtStartup() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+
+  for (int i = 0; i < WIFI_NETWORK_COUNT; i++) {
+    tryNetwork(i);
+    while (WiFi.status() != WL_CONNECTED && millis() - lastAttemptAt < WIFI_CONNECT_TIMEOUT_MS) {
+      delay(500);
+      Serial.print(".");
+    }
+    Serial.println();
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiConnectedAt = millis();
+      announceConnected();
+      return;
+    }
   }
-  Serial.println();
 
+  wifiLostAt = millis();
+  startHotspot();
+  lastAttemptAt = millis();
+}
+
+// Called from loop(): never blocks. Switches networks, starts/stops the hotspot.
+void manageWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("WiFi connected. ESP32 controller: http://");
-    Serial.println(WiFi.localIP());
-  } else {
-    Serial.println("WiFi connection failed, will retry.");
+    if (wifiConnectedAt == 0) {
+      wifiConnectedAt = millis();
+      announceConnected();
+    }
+    wifiLostAt = 0;
+    // Keep the hotspot a little longer so a phone using it isn't cut off mid-tap.
+    if (apActive && millis() - wifiConnectedAt >= HOTSPOT_KEEP_AFTER_WIFI_MS) stopHotspot();
+    return;
   }
+
+  if (wifiConnectedAt != 0) {     // just lost the connection
+    Serial.println("WiFi lost");
+    wifiConnectedAt = 0;
+    wifiLostAt = millis();
+    lastAttemptAt = millis();     // give auto-reconnect a chance on the same network first
+  }
+  if (wifiLostAt == 0) wifiLostAt = millis();
+
+  // After every network has had its turn, open the hotspot.
+  if (!apActive && millis() - wifiLostAt >= WIFI_CONNECT_TIMEOUT_MS * WIFI_NETWORK_COUNT) startHotspot();
+
+  // Move on to the next network: quickly at first, slower once the hotspot is up.
+  unsigned long wait = apActive ? WIFI_RETRY_INTERVAL_MS : WIFI_CONNECT_TIMEOUT_MS;
+  if (millis() - lastAttemptAt >= wait) tryNetwork(currentNet + 1);
 }
 
 // ---------------- Talking to the XAMPP server ----------------
@@ -234,7 +318,7 @@ void markServerOffline() {
 void pollServer() {
   if (WiFi.status() != WL_CONNECTED) {
     serverOnline = false;
-    connectWiFi();
+    markServerOffline();
     return;
   }
   JsonDocument doc;
@@ -289,6 +373,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <h3>Status</h3>
     <p id="reason" style="font-weight:600;margin:6px 0">—</p>
     <p class="muted">XAMPP server: <span id="srv" class="badge">—</span></p>
+    <p class="muted">Network: <span id="net">—</span></p>
     <p class="muted">ESP32 IP: <span id="ip">—</span> · Signal: <span id="rssi">—</span> dBm</p>
     <p class="muted"><a id="site" href="#" target="_blank">Open website Controls page →</a></p>
   </div>
@@ -315,7 +400,7 @@ function render(){
   for(const k of ['fan','alarm']){const b=$(k),busy=k==='alarm'&&st.diffuserBusy;b.textContent=busy?'…':(st[k]?'ON':'OFF');b.classList.toggle('on',st[k]);b.disabled=!manual||busy;}
   $('reason').textContent=st.reason||'—';
   $('srv').textContent=online?'online':'offline';$('srv').className='badge '+(online?'ok':'bad');
-  $('ip').textContent=st.ip;$('rssi').textContent=st.rssi;$('site').href=st.site;
+  $('net').textContent=st.network;$('ip').textContent=st.ip;$('rssi').textContent=st.rssi||'—';$('site').href=st.site;
 }
 $('mAuto').onclick=()=>call('/mode?m=auto','POST');
 $('mManual').onclick=()=>call('/mode?m=manual','POST');
@@ -336,8 +421,11 @@ void sendStatus(int code = 200, const char* error = nullptr) {
   doc["reason"] = serverOnline ? serverReason
                   : (localOverride ? String("Direct control (server offline)")
                                    : String("Server offline: standby"));
-  doc["ip"] = WiFi.localIP().toString();
-  doc["rssi"] = WiFi.RSSI();
+  bool onWifi = WiFi.status() == WL_CONNECTED;
+  doc["ip"] = onWifi ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  doc["rssi"] = onWifi ? WiFi.RSSI() : 0;
+  doc["network"] = onWifi ? String("WiFi ") + WiFi.SSID()
+                          : (apActive ? String("Hotspot ") + AP_SSID + " (no WiFi found)" : String("No WiFi"));
   String site = String(API_BASE);
   site.replace("api/", "controls.php");
   doc["site"] = site;
@@ -424,7 +512,7 @@ void setup() {
   setRelay(ALARM_RELAY_PIN, false);
 
   Serial.println("Mosquito relay controller starting");
-  connectWiFi();
+  connectWiFiAtStartup();
   setupWebServer();
   lastOkAt = millis();
 }
@@ -432,6 +520,7 @@ void setup() {
 void loop() {
   web.handleClient();
   updateDiffuser();
+  manageWiFi();
 
   // Don't talk to the server while clicking: a slow request would hold the button down too long.
   if (diffuserBusy) return;
