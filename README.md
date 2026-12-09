@@ -42,11 +42,11 @@ The camera only works on `localhost` or over HTTPS. From a phone on the same WiF
 ### ESP32
 
 1. Open `mosquito/mosquito_esp32` in VS Code with PlatformIO.
-2. Set the WiFi name, password, static IP and `API_BASE` (website address) at the top of `src/main.cpp`.
+2. Set the WiFi network at the top of `src/main.cpp` (`WIFI_NETWORKS`): name, password, router subnet and website address. Default: `densor` (router 192.168.5.1), ESP32 at 192.168.5.40, website PC at 192.168.5.51.
 3. Upload. On this board, hold BOOT while the terminal shows `Connecting......`.
 4. Turn the diffuser off by hand before the ESP32 starts.
 
-The control page is then at `http://<ESP32 IP>/` (192.168.42.40 by default).
+The control page is then at `http://<ESP32 IP>/` (192.168.5.40 by default). The PC running XAMPP must have the address set in `apiBase` (192.168.5.51)..
 
 ## Project layout
 

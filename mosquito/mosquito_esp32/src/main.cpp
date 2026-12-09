@@ -2,7 +2,7 @@
 // All logic (Auto/Manual mode, mosquito/dengue detection) lives on the local XAMPP website
 // (Controls page). This board asks the server what the relays should be and applies it.
 //
-// It also serves its own controller page at http://<ESP32 IP>/ (http://192.168.42.40/).
+// It also serves its own controller page at http://<ESP32 IP>/ (http://192.168.5.40/).
 // Buttons there are forwarded to the XAMPP server, so both controllers stay in sync.
 // If the server can't be reached, the ESP32 page switches the relays directly.
 
@@ -14,13 +14,16 @@
 #include <ArduinoJson.h>
 
 // ---------------- Settings ----------------
-// WiFi networks to join, tried in this order. Both must use 192.168.42.x addresses
-// (the static IP and the website address below are on that range).
-struct WifiNetwork { const char* ssid; const char* password; };
+// WiFi network to join (TP-Link WR840N, router address 192.168.5.1).
+//   subnet = third number of the router's address (router 192.168.5.1 -> 5)
+//   the ESP32 takes 192.168.<subnet>.40, the router is 192.168.<subnet>.1,
+//   and apiBase is the XAMPP PC on that network.
+// To add another network later, add one more line below.
+struct WifiNetwork { const char* ssid; const char* password; uint8_t subnet; const char* apiBase; };
 const WifiNetwork WIFI_NETWORKS[] = {
-  { "misterytech_micro", "123456789" },   // main
-  { "densor",            "123456789" },   // backup
+  { "densor", "123456789", 5, "http://192.168.5.51/MOSQUITO/api/" },
 };
+const uint8_t ESP32_HOST = 40;            // ESP32 address = 192.168.<subnet>.40
 const int WIFI_NETWORK_COUNT = sizeof(WIFI_NETWORKS) / sizeof(WIFI_NETWORKS[0]);
 
 // Hotspot the ESP32 opens when none of the networks above is found (controller at http://192.168.4.1/).
@@ -31,15 +34,13 @@ const unsigned long WIFI_RETRY_INTERVAL_MS     = 30000;  // while on hotspot: tr
 const unsigned long HOTSPOT_KEEP_AFTER_WIFI_MS = 60000;  // keep hotspot 1 min after WiFi returns
 
 // Fixed (static) IP for this ESP32, so its address never changes.
-IPAddress LOCAL_IP(192, 168, 42, 40);
-IPAddress GATEWAY(192, 168, 42, 1);      // router / hotspot address
+// Set per network in tryNetwork() from WIFI_NETWORKS above.
 IPAddress SUBNET(255, 255, 255, 0);
-IPAddress DNS1(192, 168, 42, 1);
 IPAddress DNS2(8, 8, 8, 8);
 
-// Local XAMPP PC (must be on the same WiFi). For the Hostinger site instead, use:
+// XAMPP server of the network in use. For the Hostinger site instead, put this in apiBase:
 //   "https://lightpink-yak-189167.hostingersite.com/MOSQUITO/api/"
-const char* API_BASE = "http://192.168.42.51/MOSQUITO/api/";
+const char* API_BASE = WIFI_NETWORKS[0].apiBase;
 
 #define ALARM_RELAY_PIN 27        // relay 1: diffuser button (S pin on GPIO 27)
 #define FAN_RELAY_PIN   26        // relay 2: fan (S pin on GPIO 26)
@@ -168,7 +169,10 @@ void tryNetwork(int index) {
   const WifiNetwork& net = WIFI_NETWORKS[currentNet];
   Serial.printf("Trying WiFi \"%s\"\n", net.ssid);
   WiFi.disconnect(false, false);
-  if (!WiFi.config(LOCAL_IP, GATEWAY, SUBNET, DNS1, DNS2)) {
+  IPAddress localIp(192, 168, net.subnet, ESP32_HOST);
+  IPAddress gateway(192, 168, net.subnet, 1);
+  API_BASE = net.apiBase;
+  if (!WiFi.config(localIp, gateway, SUBNET, gateway, DNS2)) {
     Serial.println("Static IP setup failed, using DHCP");
   }
   WiFi.begin(net.ssid, net.password);
@@ -180,8 +184,28 @@ void announceConnected() {
                 WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
 }
 
+// Prints why the router refused or dropped the ESP32 (shown in the Serial Monitor).
+void onWifiDisconnected(WiFiEvent_t event, WiFiEventInfo_t info) {
+  uint8_t reason = info.wifi_sta_disconnected.reason;
+  const char* hint = "";
+  switch (reason) {
+    case 201: hint = "network not found: check SSID spelling, 2.4 GHz, channel 1-11"; break;
+    case 2: case 15: case 204:
+              hint = "wrong password or security type: use WPA2-PSK + AES"; break;
+    case 202: hint = "authentication failed: check password / security type"; break;
+    case 203: hint = "association failed: check MAC filtering / max clients"; break;
+    case 200: hint = "beacon timeout: weak signal, move closer"; break;
+  }
+  Serial.printf("WiFi disconnected, reason %u %s\n", reason, hint);
+}
+
 // Startup: try each network for up to WIFI_CONNECT_TIMEOUT_MS, then fall back to the hotspot.
 void connectWiFiAtStartup() {
+  static bool eventAdded = false;
+  if (!eventAdded) {
+    WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    eventAdded = true;
+  }
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
 
